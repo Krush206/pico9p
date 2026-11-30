@@ -209,9 +209,12 @@ main(void)
     c.aux   = (struct C9aux *)&cdc;
     c.msize = CDC_MSIZE;
 
-    /* Serve 9P forever. s9proc blocks inside cdc_read() until a complete
-     * T-message arrives, then dispatches and writes the response.          */
+    /* Serve 9P forever. tud_task() pumps the TinyUSB stack so CDC transfers
+     * progress even between s9proc() calls. s9proc() blocks inside cdc_read()
+     * until a complete T-message arrives, then dispatches and writes the
+     * response.                                */
     for (;;) {
+        tud_task();
         s9proc(&c);
     }
 
