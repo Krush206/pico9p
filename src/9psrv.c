@@ -37,7 +37,6 @@
 #define FLASH_FILE_ADDR(idx) (XIP_BASE + PICO_9P_FLASH_OFFSET + (FLASH_FIRST_FILE_BLOCK + (idx))*FLASH_BLOCK)
 
 static Srv srv_storage;
-static Srv *the_srv = &srv_storage;
 
 static SrvNode *
 node_alloc(Srv *srv, const char *name, uint64_t qid, uint32_t mode,
@@ -122,6 +121,7 @@ srv_gpio_read(uint8_t num)
 void
 srv_gpio_write(uint8_t num, int val)
 {
+    gpio_set_dir(num, GPIO_OUT);
     gpio_put(num, val ? 1 : 0);
 }
 
@@ -295,16 +295,16 @@ resolve_walk(Srv *srv, SrvNode *cur, const char *path[], int n,
 }
 
 static int
-srv_respond_version(C9ctx *c)
+srv_respond_version(C9ctx *c, C9t *t)
 {
-    return s9version(c);
+    return s9version(c, t->tag);
 }
 
 static int
-srv_respond_attach(C9ctx *c)
+srv_respond_attach(C9ctx *c, C9t *t)
 {
     static const C9qid rootqid = { .type = C9qtdir, .version = 0, .path = SRV_QID_ROOT };
-    return s9attach(c, 0xffff, &rootqid);
+    return s9attach(c, t->tag, &rootqid);
 }
 
 static int
@@ -324,7 +324,7 @@ srv_respond_walk(C9ctx *c, C9t *t, Srv *srv)
         end = node_by_qid(srv, SRV_QID_ROOT);
     /* bind newfid -> walked node */
     fid_bind(srv, t->walk.newfid, end);
-    C9qid *qidptrs[C9maxpathel];
+    C9qid *qidptrs[C9maxpathel] = { NULL };
     for (int i = 0; i < nqid; i++)
         qidptrs[i] = &qids[i];
     return s9walk(c, t->tag, qidptrs);
@@ -356,29 +356,74 @@ srv_respond_read(C9ctx *c, C9t *t, Srv *srv)
     int nr = 0;
 
     if (n->isdir) {
-        char list[4096];
-        int l = 0;
+        static C9stat stbuf[SRV_MAX_NODES];
+        static C9stat *st[SRV_MAX_NODES];
+        static char gpio_names[SRV_MAX_NODES][16];
+        int num = 0;
+        uint64_t roff = t->read.offset;
+
+        if (roff > 0)
+            return s9read(c, t->tag, buf, 0);
+
         if (n->qid == SRV_QID_ROOT) {
             const char *names[] = { "dev", "flash", NULL };
-            for (int i = 0; names[i]; i++)
-                l += snprintf(list + l, sizeof(list) - l, "%s\n", names[i]);
+            for (int i = 0; names[i] && num < SRV_MAX_NODES; i++) {
+                memset(&stbuf[num], 0, sizeof(stbuf[num]));
+                stbuf[num].name = (char *)names[i];
+                stbuf[num].qid.path = SRV_QID_ROOT;
+                stbuf[num].qid.version = 0;
+                stbuf[num].qid.type = C9qtdir;
+                stbuf[num].size = 0;
+                stbuf[num].mode = C9permdir | 0755;
+                stbuf[num].atime = 0;
+                stbuf[num].mtime = 0;
+                stbuf[num].uid = (char *)"glenda";
+                stbuf[num].gid = (char *)"glenda";
+                stbuf[num].muid = (char *)"glenda";
+                st[num] = &stbuf[num];
+                num++;
+            }
         } else if (n->qid == SRV_QID_DEV) {
-            for (int i = 0; i < 30 && l < (int)sizeof(list) - 4; i++)
-                l += snprintf(list + l, sizeof(list) - l, "gpio%d\n", i);
+            for (int i = 0; i < 30 && num < SRV_MAX_NODES; i++) {
+                memset(&stbuf[num], 0, sizeof(stbuf[num]));
+                snprintf(gpio_names[num], sizeof(gpio_names[num]), "gpio%d", i);
+                stbuf[num].name = gpio_names[num];
+                stbuf[num].qid.path = SRV_QID_GPIO_BASE + i;
+                stbuf[num].qid.version = 0;
+                stbuf[num].qid.type = C9qtfile;
+                stbuf[num].size = 0;
+                stbuf[num].mode = 0664;
+                stbuf[num].atime = 0;
+                stbuf[num].mtime = 0;
+                stbuf[num].uid = (char *)"glenda";
+                stbuf[num].gid = (char *)"glenda";
+                stbuf[num].muid = (char *)"glenda";
+                st[num] = &stbuf[num];
+                num++;
+            }
         } else if (n->qid == SRV_QID_FLASH) {
             char names[SRV_MAX_NODES][SRV_FLASH_NAME_MAX];
             int nn = 0;
             srv_flash_list(names, &nn);
-            for (int i = 0; i < nn && l < (int)sizeof(list) - 4; i++)
-                l += snprintf(list + l, sizeof(list) - l, "%s\n", names[i]);
+            for (int i = 0; i < nn && num < SRV_MAX_NODES; i++) {
+                memset(&stbuf[num], 0, sizeof(stbuf[num]));
+                stbuf[num].name = names[i];
+                stbuf[num].qid.path = SRV_QID_FLASH_BASE + i;
+                stbuf[num].qid.version = 0;
+                stbuf[num].qid.type = C9qtfile;
+                stbuf[num].size = 0;
+                stbuf[num].mode = 0664;
+                stbuf[num].atime = 0;
+                stbuf[num].mtime = 0;
+                stbuf[num].uid = (char *)"glenda";
+                stbuf[num].gid = (char *)"glenda";
+                stbuf[num].muid = (char *)"glenda";
+                st[num] = &stbuf[num];
+                num++;
+            }
         }
-        if (t->read.offset >= (uint64_t)l)
-            return s9read(c, t->tag, buf, 0);
-        uint32_t avail = l - t->read.offset;
-        if (count > avail)
-            count = avail;
-        memcpy(buf, list + t->read.offset, count);
-        return s9read(c, t->tag, buf, count);
+
+        return s9readdir(c, t->tag, st, &num, &roff, t->read.size);
     }
     if (n->isgpio) {
         char v[2] = { srv_gpio_read(n->gpio_num) ? '1' : '0', '\n' };
@@ -515,8 +560,8 @@ void
 srv_t(C9ctx *c, C9t *t, Srv *srv)
 {
     switch (t->type) {
-    case Tversion:   srv_respond_version(c); break;
-    case Tattach:    srv_respond_attach(c); break;
+    case Tversion:   srv_respond_version(c, t); break;
+    case Tattach:    srv_respond_attach(c, t); break;
     case Twalk:      srv_respond_walk(c, t, srv); break;
     case Topen:      srv_respond_open(c, t, srv); break;
     case Tread:      srv_respond_read(c, t, srv); break;
