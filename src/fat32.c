@@ -573,6 +573,8 @@ fat32_list(char names[][32], int *n)
             continue;
         if (ent->attr & FAT32_ATTR_LFN)
             continue;
+        if (ent->name[0] == '.') /* skip "." and ".." */
+            continue;
         if (fat32_name_cstr(ent->name, names[count], 32) > 0)
             count++;
     }
