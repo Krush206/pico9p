@@ -109,9 +109,17 @@ fid_release(Srv *srv, uint32_t fid)
 /* GPIO                                                               */
 /* ------------------------------------------------------------------ */
 
+/* Track GPIO output state so reads return the last written value.
+ * gpio_get() on an output pin reads the pad input, not the output latch,
+ * so we track written state in software. */
+static bool gpio_output_state[30];
+static bool gpio_has_output[30];
+
 int
 srv_gpio_read(uint8_t num)
 {
+    if (num < 30 && gpio_has_output[num])
+        return gpio_output_state[num] ? 1 : 0;
     return gpio_get(num);
 }
 
@@ -120,6 +128,27 @@ srv_gpio_write(uint8_t num, int val)
 {
     gpio_set_dir(num, GPIO_OUT);
     gpio_put(num, val ? 1 : 0);
+    if (num < 30) {
+        gpio_output_state[num] = val ? true : false;
+        gpio_has_output[num] = true;
+    }
+}
+
+/* Restore a GPIO pin to its pre-flash-operation state so that LED
+ * activity indication during flash reads/writes does not permanently
+ * alter the user's explicit GPIO setting. */
+static void
+srv_gpio_led_restore(uint8_t num, bool saved_state, bool saved_has_output)
+{
+    if (saved_has_output) {
+        gpio_put(num, saved_state ? 1 : 0);
+        gpio_output_state[num] = saved_state;
+        gpio_has_output[num] = true;
+    } else {
+        gpio_set_dir(num, GPIO_IN);
+        gpio_output_state[num] = false;
+        gpio_has_output[num] = false;
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -149,8 +178,6 @@ resolve_walk(Srv *srv, SrvNode *cur, const char *path[], int n,
 static int
 srv_respond_version(C9ctx *c, C9t *t)
 {
-    /* Debug: blink LED to show tag value */
-    for (int i = 0; i < 5; i++) { gpio_put(LED_PIN, 1); busy_wait_us(100000); gpio_put(LED_PIN, 0); busy_wait_us(100000); }
     return s9version(c, t->tag);
 }
 
@@ -290,16 +317,28 @@ srv_respond_read(C9ctx *c, C9t *t, Srv *srv)
         return s9read(c, t->tag, buf, count);
     }
     if (n->start_cluster != 0) {
+        /* Save gpio25 state so LED activity doesn't alter user GPIO setting */
+        bool led_state = gpio_output_state[LED_PIN];
+        bool led_has_output = gpio_has_output[LED_PIN];
+
+        srv_gpio_write(LED_PIN, 1); /* LED on: flash activity */
         uint32_t fsize = fat32_filesize(n->start_cluster);
-        if (t->read.offset >= fsize)
+        uint32_t nread = 0;
+        if (t->read.offset >= fsize) {
+            srv_gpio_write(LED_PIN, 0); /* LED off */
+            srv_gpio_led_restore(LED_PIN, led_state, led_has_output);
             return s9read(c, t->tag, buf, 0);
+        }
         uint32_t avail = fsize - (uint32_t)t->read.offset;
         if (count > avail)
             count = avail;
         nr = fat32_read(n->start_cluster, t->read.offset, buf, count);
+        srv_gpio_write(LED_PIN, 0); /* LED off */
+        srv_gpio_led_restore(LED_PIN, led_state, led_has_output);
         if (nr < 0)
             return s9error(c, t->tag, "read error");
-        return s9read(c, t->tag, buf, (uint32_t)nr);
+        nread = (uint32_t)nr;
+        return s9read(c, t->tag, buf, nread);
     }
     return s9read(c, t->tag, buf, 0);
 }
@@ -320,8 +359,15 @@ srv_respond_write(C9ctx *c, C9t *t, Srv *srv)
         return s9write(c, t->tag, t->write.size);
     }
     if (n->start_cluster != 0) {
+        /* Save gpio25 state so LED activity doesn't alter user GPIO setting */
+        bool led_state = gpio_output_state[LED_PIN];
+        bool led_has_output = gpio_has_output[LED_PIN];
+
+        srv_gpio_write(LED_PIN, 1); /* LED on: flash activity */
         int nw = fat32_write(n->start_cluster, t->write.offset,
                              t->write.data, t->write.size);
+        srv_gpio_write(LED_PIN, 0); /* LED off */
+        srv_gpio_led_restore(LED_PIN, led_state, led_has_output);
         if (nw < 0)
             return s9error(c, t->tag, "write error");
         return s9write(c, t->tag, (uint32_t)nw);
@@ -442,6 +488,10 @@ srv_init(Srv *srv)
         gpio_pull_down(i);
         node_alloc(srv, name, SRV_QID_GPIO_BASE + i, 0664, 0, 1, i, 0, SRV_QID_DEV);
     }
+
+    /* LED pin: keep as output for flash activity indication */
+    gpio_set_dir(LED_PIN, GPIO_OUT);
+    gpio_put(LED_PIN, 0);
 
     /* flash files discovered from the FAT32 volume */
     char names[SRV_MAX_NODES][32];
