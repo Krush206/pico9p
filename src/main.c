@@ -19,10 +19,6 @@
 #include "c9/proto.h"
 #include "9psrv.h"
 
-/* Onboard LED (Pico: GPIO 25). Toggled once per served 9P message so you can
- * see activity without a terminal. */
-#define LED_PIN 25u
-
 /* CDC transfer unit. Keep <= c.msize. */
 #define CDC_MSIZE 8192
 
@@ -35,7 +31,6 @@ typedef struct
 
 static CdcState cdc;
 static Srv srv;
-static volatile bool led_state = false;
 
 /* ------------------------------------------------------------------ */
 /* tinyUSB / time                                                     */
@@ -54,26 +49,22 @@ tusb_time_millis_api(void)
 void
 tud_mount_cb(void)
 {
-    gpio_put(LED_PIN, 1);
 }
 
 void
 tud_umount_cb(void)
 {
-    gpio_put(LED_PIN, 0);
 }
 
 void
 tud_suspend_cb(bool remote_wakeup_en)
 {
     (void) remote_wakeup_en;
-    gpio_put(LED_PIN, 0);
 }
 
 void
 tud_resume_cb(void)
 {
-    gpio_put(LED_PIN, tud_mounted());
 }
 
 void
@@ -158,13 +149,6 @@ cdc_error(C9ctx *ctx, const char *fmt, ...)
 {
     (void) ctx;
     (void) fmt;
-    /* Activity/fault indication: blink the LED quickly.                  */
-    for (int i = 0; i < 4; i++) {
-        gpio_put(LED_PIN, 1);
-        busy_wait_us(100000);
-        gpio_put(LED_PIN, 0);
-        busy_wait_us(100000);
-    }
 }
 
 /*--------------------------------------------------------------------+
@@ -174,9 +158,6 @@ static void
 srv_dispatch(C9ctx *c, C9t *t)
 {
     srv_t(c, t, &srv);
-    /* blink once per served message */
-    led_state = !led_state;
-    gpio_put(LED_PIN, led_state);
 }
 
 /*--------------------------------------------------------------------+
@@ -185,11 +166,6 @@ srv_dispatch(C9ctx *c, C9t *t)
 int
 main(void)
 {
-    /* onboard LED */
-    gpio_init(LED_PIN);
-    gpio_set_dir(LED_PIN, GPIO_OUT);
-    gpio_put(LED_PIN, 0);
-
     /* 9P file tree (GPIO pins + flash store) */
     srv_init(&srv);
 
