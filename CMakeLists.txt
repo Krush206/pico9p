@@ -64,6 +64,7 @@ add_executable(pico9p
     src/main.c
     src/9psrv.c
     src/usb.c
+    src/fat32.c
 )
 
 target_link_libraries(pico9p PRIVATE
