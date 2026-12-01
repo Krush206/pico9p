@@ -17,8 +17,10 @@
 #include <stdio.h>
 #include "hardware/gpio.h"
 #include "hardware/flash.h"
+#include "hardware/timer.h"
 
 #include "c9/proto.h"
+#include "fat32.h"
 #include "9psrv.h"
 
 #ifndef PICO_9P_FLASH_OFFSET
@@ -29,18 +31,13 @@
 #endif
 
 #define FLASH_BLOCK 4096u            /* one flash sector per file */
-#define FLASH_DIR_BLOCK 0u           /* directory lives in block 0 */
-#define FLASH_FIRST_FILE_BLOCK 1u
-
-/* XIP_BASE comes from the SDK (hardware/addressmap.h via hardware/flash.h). */
-#define FLASH_DIR_ADDR   (XIP_BASE + PICO_9P_FLASH_OFFSET + FLASH_DIR_BLOCK*FLASH_BLOCK)
-#define FLASH_FILE_ADDR(idx) (XIP_BASE + PICO_9P_FLASH_OFFSET + (FLASH_FIRST_FILE_BLOCK + (idx))*FLASH_BLOCK)
+#define LED_PIN 25u                  /* onboard LED for debug */
 
 static Srv srv_storage;
 
 static SrvNode *
 node_alloc(Srv *srv, const char *name, uint64_t qid, uint32_t mode,
-           int isdir, int isgpio, int gpio_num, int flash_idx, uint64_t parent)
+           int isdir, int isgpio, int gpio_num, uint32_t start_cluster, uint64_t parent)
 {
     if (srv->nnodes >= SRV_MAX_NODES)
         return NULL;
@@ -52,7 +49,7 @@ node_alloc(Srv *srv, const char *name, uint64_t qid, uint32_t mode,
     n->isdir = isdir;
     n->isgpio = isgpio;
     n->gpio_num = gpio_num;
-    n->flash_idx = flash_idx;
+    n->start_cluster = start_cluster;
     n->parent = parent;
     return n;
 }
@@ -126,151 +123,6 @@ srv_gpio_write(uint8_t num, int val)
 }
 
 /* ------------------------------------------------------------------ */
-/* flash file store                                                   */
-/* ------------------------------------------------------------------ */
-
-typedef struct {
-    char   name[32];
-    uint32_t offset;   /* offset within reserved region */
-    uint32_t length;
-    uint8_t  valid;
-} FlashDirEnt;
-
-typedef struct {
-    uint32_t count;
-    FlashDirEnt ent[16];   /* max 16 files */
-} FlashDir;
-
-#define FLASH_DIR_ADDR   (XIP_BASE + PICO_9P_FLASH_OFFSET + FLASH_DIR_BLOCK*FLASH_BLOCK)
-#define FLASH_FILE_ADDR(idx) (XIP_BASE + PICO_9P_FLASH_OFFSET + (FLASH_FIRST_FILE_BLOCK + (idx))*FLASH_BLOCK)
-
-static FlashDir dir_ram;     /* master copy, persisted to flash block 0 */
-
-static void
-flash_dir_load(void)
-{
-    /* directory is XIP-readable; on first boot it's all 0xFF (erased) */
-    memcpy(&dir_ram, (const void *)FLASH_DIR_ADDR, sizeof(dir_ram));
-    /* sanity: if garbage, treat as empty */
-    if (dir_ram.count > 16)
-        memset(&dir_ram, 0, sizeof(dir_ram));
-    for (int i = 0; i < dir_ram.count; i++)
-        if (!dir_ram.ent[i].valid)
-            dir_ram.ent[i].name[0] = 0;
-}
-
-static void
-flash_dir_persist(void)
-{
-    uint32_t offs = PICO_9P_FLASH_OFFSET + FLASH_DIR_BLOCK*FLASH_BLOCK;
-    flash_range_erase(offs, FLASH_BLOCK);
-    flash_range_program(offs, (const uint8_t *)&dir_ram, sizeof(dir_ram));
-}
-
-static int
-flash_dir_index(const char *name)
-{
-    for (int i = 0; i < dir_ram.count; i++)
-        if (dir_ram.ent[i].valid && strcmp(dir_ram.ent[i].name, name) == 0)
-            return i;
-    return -1;
-}
-
-static int
-flash_block_free_idx(void)
-{
-    for (int i = 0; i < dir_ram.count; i++)
-        if (!dir_ram.ent[i].valid)
-            return i;
-    if (dir_ram.count >= 16)
-        return -1;
-    return dir_ram.count;
-}
-
-int
-srv_flash_create(const char *name)
-{
-    if (strlen(name) >= 32 || flash_dir_index(name) >= 0)
-        return -1;
-    int idx = flash_block_free_idx();
-    if (idx < 0)
-        return -1;
-    uint32_t offs = PICO_9P_FLASH_OFFSET + (FLASH_FIRST_FILE_BLOCK + idx)*FLASH_BLOCK;
-    flash_range_erase(offs, FLASH_BLOCK);
-    memset(dir_ram.ent[idx].name, 0, sizeof(dir_ram.ent[idx].name));
-    memcpy(dir_ram.ent[idx].name, name, strlen(name));
-    dir_ram.ent[idx].offset = offs;
-    dir_ram.ent[idx].length = 0;
-    dir_ram.ent[idx].valid = 1;
-    if (idx == dir_ram.count)
-        dir_ram.count = idx + 1;
-    flash_dir_persist();
-    return idx;
-}
-
-int
-srv_flash_remove(const char *name)
-{
-    int idx = flash_dir_index(name);
-    if (idx < 0)
-        return -1;
-    dir_ram.ent[idx].valid = 0;
-    dir_ram.ent[idx].length = 0;
-    dir_ram.ent[idx].offset = 0;
-    memset(dir_ram.ent[idx].name, 0, sizeof(dir_ram.ent[idx].name));
-    flash_dir_persist();
-    return 0;
-}
-
-int
-srv_flash_list(char names[SRV_MAX_NODES][SRV_FLASH_NAME_MAX], int *n)
-{
-    int c = 0;
-    for (int i = 0; i < dir_ram.count && c < SRV_MAX_NODES; i++) {
-        if (dir_ram.ent[i].valid) {
-            snprintf(names[c], SRV_FLASH_NAME_MAX, "%s", dir_ram.ent[i].name);
-            c++;
-        }
-    }
-    *n = c;
-    return 0;
-}
-
-int
-srv_flash_read(int idx, uint64_t off, uint8_t *buf, uint32_t count)
-{
-    if (idx < 0 || idx >= dir_ram.count || !dir_ram.ent[idx].valid)
-        return -1;
-    if (off >= dir_ram.ent[idx].length)
-        return 0;
-    uint32_t avail = dir_ram.ent[idx].length - (uint32_t)off;
-    if (count > avail)
-        count = avail;
-    const uint8_t *src = (const uint8_t *)(uintptr_t)(FLASH_FILE_ADDR(idx) + off);
-    memcpy(buf, src, count);
-    return (int)count;
-}
-
-int
-srv_flash_write(int idx, uint64_t off, const uint8_t *buf, uint32_t count)
-{
-    if (idx < 0 || idx >= dir_ram.count || !dir_ram.ent[idx].valid)
-        return -1;
-    if (off + count > FLASH_BLOCK - 16)
-        return -1;
-    uint32_t offs = PICO_9P_FLASH_OFFSET + (FLASH_FIRST_FILE_BLOCK + idx)*FLASH_BLOCK;
-    flash_range_erase(offs, FLASH_BLOCK);
-    uint32_t pg = (count + FLASH_PAGE_SIZE - 1) & ~(FLASH_PAGE_SIZE - 1);
-    static uint8_t pgbuf[FLASH_PAGE_SIZE];
-    memset(pgbuf, 0xff, pg);
-    memcpy(pgbuf, buf, count);
-    flash_range_program(offs, pgbuf, pg);
-    dir_ram.ent[idx].length = off + count;
-    flash_dir_persist();
-    return (int)count;
-}
-
-/* ------------------------------------------------------------------ */
 /* 9P request dispatch                                                */
 /* ------------------------------------------------------------------ */
 
@@ -297,6 +149,8 @@ resolve_walk(Srv *srv, SrvNode *cur, const char *path[], int n,
 static int
 srv_respond_version(C9ctx *c, C9t *t)
 {
+    /* Debug: blink LED to show tag value */
+    for (int i = 0; i < 5; i++) { gpio_put(LED_PIN, 1); busy_wait_us(100000); gpio_put(LED_PIN, 0); busy_wait_us(100000); }
     return s9version(c, t->tag);
 }
 
@@ -319,7 +173,7 @@ srv_respond_walk(C9ctx *c, C9t *t, Srv *srv)
     int nqid = 0;
     SrvNode *end = resolve_walk(srv, cur, (const char **)t->walk.wname, n, qids, &nqid);
     if (!end && n > 0)
-        return C9Epath;
+        return s9error(c, t->tag, "no such file or directory");
     if (!end)
         end = node_by_qid(srv, SRV_QID_ROOT);
     /* bind newfid -> walked node */
@@ -335,7 +189,7 @@ srv_respond_open(C9ctx *c, C9t *t, Srv *srv)
 {
     SrvFid *f = fid_lookup(srv, t->fid);
     if (!f || !f->node)
-        return C9Epath;
+        return s9error(c, t->tag, "no such file or directory");
     C9qid q = { .type = f->node->isdir ? C9qtdir : C9qtfile,
                 .version = 0, .path = f->node->qid };
     return s9open(c, t->tag, &q, 4096);
@@ -347,7 +201,7 @@ srv_respond_read(C9ctx *c, C9t *t, Srv *srv)
     (void)srv;
     SrvFid *f = fid_lookup(srv, t->fid);
     if (!f || !f->node)
-        return C9Epath;
+        return s9error(c, t->tag, "no such file or directory");
     SrvNode *n = f->node;
     uint8_t buf[4096];
     uint32_t count = t->read.size;
@@ -402,9 +256,9 @@ srv_respond_read(C9ctx *c, C9t *t, Srv *srv)
                 num++;
             }
         } else if (n->qid == SRV_QID_FLASH) {
-            char names[SRV_MAX_NODES][SRV_FLASH_NAME_MAX];
+            char names[SRV_MAX_NODES][32];
             int nn = 0;
-            srv_flash_list(names, &nn);
+            fat32_list(names, &nn);
             for (int i = 0; i < nn && num < SRV_MAX_NODES; i++) {
                 memset(&stbuf[num], 0, sizeof(stbuf[num]));
                 stbuf[num].name = names[i];
@@ -435,10 +289,10 @@ srv_respond_read(C9ctx *c, C9t *t, Srv *srv)
         memcpy(buf, v + t->read.offset, count);
         return s9read(c, t->tag, buf, count);
     }
-    if (n->flash_idx >= 0) {
-        nr = srv_flash_read(n->flash_idx, t->read.offset, buf, count);
+    if (n->start_cluster != 0) {
+        nr = fat32_read(n->start_cluster, t->read.offset, buf, count);
         if (nr < 0)
-            return C9Epath;
+            return s9error(c, t->tag, "read error");
         return s9read(c, t->tag, buf, (uint32_t)nr);
     }
     return s9read(c, t->tag, buf, 0);
@@ -450,7 +304,7 @@ srv_respond_write(C9ctx *c, C9t *t, Srv *srv)
     (void)srv;
     SrvFid *f = fid_lookup(srv, t->fid);
     if (!f || !f->node)
-        return C9Epath;
+        return s9error(c, t->tag, "no such file or directory");
     SrvNode *n = f->node;
     if (n->isgpio) {
         if (t->write.size < 1)
@@ -459,11 +313,11 @@ srv_respond_write(C9ctx *c, C9t *t, Srv *srv)
         srv_gpio_write(n->gpio_num, val);
         return s9write(c, t->tag, t->write.size);
     }
-    if (n->flash_idx >= 0) {
-        int nw = srv_flash_write(n->flash_idx, t->write.offset,
-                                 t->write.data, t->write.size);
+    if (n->start_cluster != 0) {
+        int nw = fat32_write(n->start_cluster, t->write.offset,
+                             t->write.data, t->write.size);
         if (nw < 0)
-            return C9Epath;
+            return s9error(c, t->tag, "write error");
         return s9write(c, t->tag, (uint32_t)nw);
     }
     return s9write(c, t->tag, 0);
@@ -475,7 +329,7 @@ srv_respond_stat(C9ctx *c, C9t *t, Srv *srv)
     (void)srv;
     SrvFid *f = fid_lookup(srv, t->fid);
     if (!f || !f->node)
-        return C9Epath;
+        return s9error(c, t->tag, "no such file or directory");
     SrvNode *n = f->node;
     static C9stat st;
     memset(&st, 0, sizeof st);
@@ -483,7 +337,10 @@ srv_respond_stat(C9ctx *c, C9t *t, Srv *srv)
     st.qid.path = n->qid;
     st.qid.version = 0;
     st.mode = n->mode;
-    st.size = n->isdir ? 0 : n->length;
+    if (n->start_cluster != 0)
+        st.size = fat32_filesize(n->start_cluster);
+    else
+        st.size = n->isdir ? 0 : n->length;
     st.name = n->name;
     st.uid = (char *)"glenda";
     st.gid = (char *)"glenda";
@@ -504,8 +361,38 @@ srv_respond_clunk(C9ctx *c, C9t *t, Srv *srv)
 static int
 srv_respond_remove(C9ctx *c, C9t *t, Srv *srv)
 {
-    (void)c; (void)t; (void)srv;
+    (void)srv;
+    SrvFid *f = fid_lookup(srv, t->fid);
+    if (!f || !f->node)
+        return s9error(c, t->tag, "no such file or directory");
+    if (f->node->start_cluster != 0)
+        fat32_remove(f->node->name);
     return s9remove(c, t->tag);
+}
+
+static int
+srv_respond_create(C9ctx *c, C9t *t, Srv *srv)
+{
+    SrvFid *f = fid_lookup(srv, t->fid);
+    if (!f || !f->node || f->node->qid != SRV_QID_FLASH)
+        return s9error(c, t->tag, "no such file or directory");
+
+    int cluster = fat32_create(t->create.name);
+    if (cluster < 0)
+        return s9error(c, t->tag, "create failed");
+
+    /* Allocate a server node for the new file */
+    uint64_t qid = SRV_QID_FLASH_BASE + srv->nnodes;
+    SrvNode *n = node_alloc(srv, t->create.name, qid, 0664, 0, 0, -1,
+                            (uint32_t)cluster, SRV_QID_FLASH);
+    if (!n)
+        return s9error(c, t->tag, "out of nodes");
+
+    /* Rebind the same fid to the new file (9P create opens the file) */
+    fid_bind(srv, t->fid, n);
+
+    C9qid q = { .type = C9qtfile, .version = 0, .path = qid };
+    return s9create(c, t->tag, &q, 4096);
 }
 
 static int
@@ -527,14 +414,19 @@ void
 srv_init(Srv *srv)
 {
     memset(srv, 0, sizeof(*srv));
-    flash_dir_load();
+    fat32_init();
+
+    /* onboard LED (debug) */
+    gpio_init(LED_PIN);
+    gpio_set_dir(LED_PIN, GPIO_OUT);
+    gpio_put(LED_PIN, 0);
 
     /* root */
-    node_alloc(srv, "/", SRV_QID_ROOT, C9permdir | 0755, 1, 0, -1, -1, 0);
+    node_alloc(srv, "/", SRV_QID_ROOT, C9permdir | 0755, 1, 0, -1, 0, 0);
     /* dev */
-    node_alloc(srv, "dev", SRV_QID_DEV, C9permdir | 0755, 1, 0, -1, -1, SRV_QID_ROOT);
+    node_alloc(srv, "dev", SRV_QID_DEV, C9permdir | 0755, 1, 0, -1, 0, SRV_QID_ROOT);
     /* flash */
-    node_alloc(srv, "flash", SRV_QID_FLASH, C9permdir | 0755, 1, 0, -1, -1, SRV_QID_ROOT);
+    node_alloc(srv, "flash", SRV_QID_FLASH, C9permdir | 0755, 1, 0, -1, 0, SRV_QID_ROOT);
     /* gpio0..gpio29 */
     for (int i = 0; i < 30; i++) {
         char name[16];
@@ -542,17 +434,19 @@ srv_init(Srv *srv)
         gpio_init(i);
         gpio_set_dir(i, GPIO_IN);
         gpio_pull_down(i);
-        node_alloc(srv, name, SRV_QID_GPIO_BASE + i, 0664, 0, 1, i, -1, SRV_QID_DEV);
+        node_alloc(srv, name, SRV_QID_GPIO_BASE + i, 0664, 0, 1, i, 0, SRV_QID_DEV);
     }
 
-    /* flash files discovered from the persisted directory */
-    char names[SRV_MAX_NODES][SRV_FLASH_NAME_MAX];
+    /* flash files discovered from the FAT32 volume */
+    char names[SRV_MAX_NODES][32];
     int nn = 0;
-    srv_flash_list(names, &nn);
+    fat32_list(names, &nn);
     for (int i = 0; i < nn; i++) {
-        int idx = flash_dir_index(names[i]);
+        uint32_t cluster = 0, size = 0;
+        if (fat32_lookup(names[i], &cluster, &size) < 0)
+            continue;
         node_alloc(srv, names[i], SRV_QID_FLASH_BASE + i,
-                   0664, 0, 0, -1, idx, SRV_QID_FLASH);
+                   0664, 0, 0, -1, cluster, SRV_QID_FLASH);
     }
 }
 
@@ -571,7 +465,7 @@ srv_t(C9ctx *c, C9t *t, Srv *srv)
     case Tremove:    srv_respond_remove(c, t, srv); break;
     case Tflush:     srv_respond_flush(c, t, srv); break;
     case Tauth:      srv_respond_auth(c, t, srv); break;
-    case Tcreate:
+    case Tcreate:    srv_respond_create(c, t, srv); break;
     default:         s9error(c, t->tag, "unsupported"); break;
     }
 }
