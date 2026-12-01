@@ -27,6 +27,8 @@ struct C9t;
 #define SRV_MAX_FIDS   16
 #define SRV_FLASH_NAME_MAX 32
 
+#include "fat32.h"
+
 /* A node in the 9P tree. */
 typedef struct SrvNode SrvNode;
 struct SrvNode
@@ -39,11 +41,7 @@ struct SrvNode
     int      isdir;
     int      isgpio;     /* dev/gpioN device */
     int      gpio_num;   /* if isgpio */
-    int      flash_idx;  /* if flash file */
-    /* flash file content backing (cached in SRAM; written back to flash) */
-    uint8_t  *content;
-    uint32_t content_size;
-    uint32_t content_alloc;
+    uint32_t start_cluster; /* if flash file: FAT32 starting cluster, 0 if none */
 };
 
 /* Fid state: which node a fid is attached to. */
@@ -69,12 +67,5 @@ extern void srv_t(C9ctx *c, C9t *t, Srv *srv);
 /* GPIO access */
 extern int srv_gpio_read(uint8_t num);
 extern void srv_gpio_write(uint8_t num, int val);
-
-/* Flash file storage */
-extern int srv_flash_read(int idx, uint64_t off, uint8_t *buf, uint32_t count);
-extern int srv_flash_write(int idx, uint64_t off, const uint8_t *buf, uint32_t count);
-extern int srv_flash_list(char names[SRV_MAX_NODES][SRV_FLASH_NAME_MAX], int *n);
-extern int srv_flash_create(const char *name);
-extern int srv_flash_remove(const char *name);
 
 #endif
