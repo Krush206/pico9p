@@ -290,6 +290,12 @@ srv_respond_read(C9ctx *c, C9t *t, Srv *srv)
         return s9read(c, t->tag, buf, count);
     }
     if (n->start_cluster != 0) {
+        uint32_t fsize = fat32_filesize(n->start_cluster);
+        if (t->read.offset >= fsize)
+            return s9read(c, t->tag, buf, 0);
+        uint32_t avail = fsize - (uint32_t)t->read.offset;
+        if (count > avail)
+            count = avail;
         nr = fat32_read(n->start_cluster, t->read.offset, buf, count);
         if (nr < 0)
             return s9error(c, t->tag, "read error");
