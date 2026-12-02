@@ -21,9 +21,11 @@ struct C9t;
 #define SRV_QID_DEV      1
 #define SRV_QID_FLASH    2
 #define SRV_QID_GPIO_BASE  10   /* gpioN => 10+N */
-#define SRV_QID_FLASH_BASE 100  /* flash files => 100+index */
+#define SRV_QID_DATA    100    /* /flash/data directory */
+#define SRV_QID_CTL     101    /* /flash/ctl file */
+#define SRV_QID_FLASH_BASE 200 /* flash files => 200+index */
 
-#define SRV_MAX_NODES  64
+#define SRV_MAX_NODES  128
 #define SRV_MAX_FIDS   16
 #define SRV_FLASH_NAME_MAX 32
 
