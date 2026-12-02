@@ -23,7 +23,7 @@ typedef enum
 	C9exec = 3,
 	C9trunc = 0x10,
 	C9rclose = 0x40,
-	C9excl = 0x1000,
+	C9excl = 0x1000
 }C9mode;
 
 typedef enum
@@ -41,7 +41,7 @@ typedef enum
 	/* Other. */
 	C9permor = 1<<2,
 	C9permow = 1<<1,
-	C9permox = 1<<0,
+	C9permox = 1<<0
 }C9perm;
 
 /* Directory. */
@@ -60,7 +60,7 @@ enum
 	C9maxflush = 8,    /* Maximal number of outstanding flushes. [1-65535] */
 	C9maxstr = 0xffff, /* Maximal string length. [1-65535] */
 	C9minmsize = 4096, /* Minimal sane msize. [4096-...] */
-	C9maxpathel = 16,  /* Maximal number of elements in a path. Do not change. */
+	C9maxpathel = 16  /* Maximal number of elements in a path. Do not change. */
 };
 
 /* Errors. */
@@ -156,7 +156,7 @@ struct C9stat
 /* Response data. */
 struct C9r
 {
-	union
+	__extension__ union
 	{
 		char *error;
 
@@ -198,7 +198,7 @@ struct C9t
 {
 	C9ttype type;
 	C9tag tag;
-	union
+	__extension__ union
 	{
 		struct
 		{
@@ -257,7 +257,7 @@ struct C9t
 
 enum
 {
-	C9tagsbits = sizeof(uint32_t) * 8,
+	C9tagsbits = sizeof(uint32_t) * 8
 };
 
 struct C9ctx
@@ -298,7 +298,7 @@ struct C9ctx
 	uint32_t flush[C9maxflush];
 	uint32_t tags[C9maxtags/C9tagsbits];
 #endif
-	union
+	__extension__ union
 	{
 #ifndef C9_NO_CLIENT
 		C9tag lowfreetag;
