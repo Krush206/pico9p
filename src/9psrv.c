@@ -347,6 +347,21 @@ srv_respond_read(C9ctx *c, C9t *t, Srv *srv)
         nread = (uint32_t)nr;
         return s9read(c, t->tag, buf, nread);
     }
+    if (n->qid == SRV_QID_CTL) {
+        uint32_t free = fat32_count_free_clusters();
+        uint32_t total = FAT32_MAX_CLUSTERS - FAT32_FIRST_CLUSTER + 1u;
+        uint32_t used = total - free;
+        int len = snprintf((char *)buf, sizeof(buf), "formatted=1 used=%lu/%lu\n",
+                           (unsigned long)used, (unsigned long)total);
+        if (len < 0)
+            return s9read(c, t->tag, buf, 0);
+        if (t->read.offset >= (uint64_t)len)
+            return s9read(c, t->tag, buf, 0);
+        uint32_t avail = (uint32_t)len - (uint32_t)t->read.offset;
+        if (count > avail)
+            count = avail;
+        return s9read(c, t->tag, buf + (size_t)t->read.offset, count);
+    }
     return s9read(c, t->tag, buf, 0);
 }
 
@@ -378,6 +393,16 @@ srv_respond_write(C9ctx *c, C9t *t, Srv *srv)
         if (nw < 0)
             return s9error(c, t->tag, "write error");
         return s9write(c, t->tag, (uint32_t)nw);
+    }
+    if (n->qid == SRV_QID_CTL) {
+        if (t->write.size > 0) {
+            if (strncmp((const char *)t->write.data, "format", 6) == 0) {
+                fat32_format();
+            } else if (strncmp((const char *)t->write.data, "usage", 5) == 0) {
+                /* usage is reported via read; nothing to do here */
+            }
+        }
+        return s9write(c, t->tag, t->write.size);
     }
     return s9write(c, t->tag, 0);
 }
@@ -495,6 +520,11 @@ srv_init(Srv *srv)
     /* LED pin: keep as output for flash activity indication */
     gpio_set_dir(LED_PIN, GPIO_OUT);
     gpio_put(LED_PIN, 0);
+
+    /* /flash/data directory */
+    node_alloc(srv, "data", SRV_QID_DATA, C9permdir | 0755, 1, 0, -1, 0, SRV_QID_FLASH);
+    /* /flash/ctl file */
+    node_alloc(srv, "ctl", SRV_QID_CTL, 0664, 0, 0, -1, 0, SRV_QID_FLASH);
 
     /* fid 0 is used by the 9P create protocol; ensure it's permanently bound */
     srv->fids[0].used = 1;
