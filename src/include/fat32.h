@@ -105,4 +105,7 @@ int fat32_name_cstr(const char name[11], char *out, int outsz);
 /* Truncate a file to a specified size. */
 int fat32_truncate(uint32_t start_cluster, uint32_t new_size);
 
+/* Count free clusters in the FAT. Returns the number of free clusters. */
+uint32_t fat32_count_free_clusters(void);
+
 #endif /* _FAT32_H */
