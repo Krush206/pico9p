@@ -368,6 +368,7 @@ static int fat32_free_entry_slot(uint32_t *out_offset)
 int
 fat32_format(void)
 {
+    printf("fat32_format: formatting\n");
     /* Build the metadata sector: boot + FAT1 + FAT2 */
     static uint8_t meta[FLASH_SECTOR_SIZE];
     memset(meta, 0, sizeof(meta));
@@ -426,6 +427,7 @@ fat32_format(void)
     fat32_write_cluster(FAT32_FIRST_CLUSTER, rootdir);
 
     fat_dirty = 0; /* FAT already written above */
+    printf("fat32_format: done\n");
     return 0;
 }
 
@@ -483,23 +485,36 @@ fat32_lookup(const char *name, uint32_t *start_cluster, uint32_t *size)
 int
 fat32_create(const char *name)
 {
+    printf("fat32_create: '%s'\n", name);
     char name83[11];
-    if (fat32_name_to_83(name, name83) < 0)
+    if (fat32_name_to_83(name, name83) < 0) {
+        printf("fat32_create: name_to_83 failed\n");
         return -1;
+    }
+    printf("fat32_create: name83=%.*s\n", 11, name83);
 
     /* File must not already exist */
-    if (fat32_lookup(name, NULL, NULL) >= 0)
+    if (fat32_lookup(name, NULL, NULL) >= 0) {
+        printf("fat32_create: file already exists\n");
         return -1;
+    }
+    printf("fat32_create: file does not exist, good\n");
 
     /* Find a free directory entry slot in the root directory */
     uint32_t offset;
-    if (fat32_free_entry_slot(&offset) < 0)
+    if (fat32_free_entry_slot(&offset) < 0) {
+        printf("fat32_create: no free directory entry slot\n");
         return -1;
+    }
+    printf("fat32_create: free entry at offset %u\n", offset);
 
     /* Allocate a cluster for the file */
     uint32_t cluster = fat32_alloc_cluster();
-    if (cluster == 0)
+    if (cluster == 0) {
+        printf("fat32_create: no free clusters\n");
         return -1;
+    }
+    printf("fat32_create: allocated cluster %u\n", cluster);
     fat32_fat_write(cluster, FAT32_CLUSTER_EOC);
 
     /* Write the directory entry */
@@ -517,6 +532,7 @@ fat32_create(const char *name)
     fat32_write_cluster(FAT32_FIRST_CLUSTER, buf);
 
     fat32_flush_fat();
+    printf("fat32_create: returning cluster %u\n", cluster);
     return (int)cluster;
 }
 
@@ -754,4 +770,45 @@ fat32_write(uint32_t start_cluster, uint64_t off, const uint8_t *buf, uint32_t c
 
     fat32_flush_fat();
     return (int)total_written;
+}
+/*-----------------------------------------------------------------*/
+/* Truncate a file to a specified size                             */
+/*-----------------------------------------------------------------*/
+int
+fat32_truncate(uint32_t start_cluster, uint32_t new_size)
+{
+    int cluster = start_cluster;
+    uint32_t total_clusters = 0;
+
+    /* Free all clusters in the chain */
+    while (cluster >= FAT32_FIRST_CLUSTER && cluster < FAT32_CLUSTER_EOC) {
+        uint32_t next = fat32_fat_read(cluster);
+        fat32_fat_write(cluster, FAT32_CLUSTER_FREE);
+        cluster = next;
+        total_clusters++;
+    }
+
+    /* Update the directory entry's file_size */
+    uint8_t dbuf[FAT32_CLUSTER_SIZE];
+    fat32_read_cluster(FAT32_FIRST_CLUSTER, dbuf);
+    for (int i = 0; i < FAT32_ENTRIES_PER_CLUSTER; i++) {
+        FatDirEnt *ent = (FatDirEnt *)(dbuf + i * sizeof(FatDirEnt));
+        if (ent->name[0] == 0x00)
+            break;
+        if (ent->name[0] == 0xE5)
+            continue;
+        if (ent->attr & FAT32_ATTR_LFN)
+            continue;
+        if (ent->attr & FAT32_ATTR_VOLUME)
+            continue;
+        uint32_t cl = ((uint32_t)ent->fst_clus_hi << 16) | ent->fst_clus_lo;
+        if (cl == start_cluster) {
+            ent->file_size = new_size;
+            fat32_write_cluster(FAT32_FIRST_CLUSTER, dbuf);
+            break;
+        }
+    }
+
+    fat32_flush_fat();
+    return 0;
 }
