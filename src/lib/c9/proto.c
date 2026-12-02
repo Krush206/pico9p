@@ -4,7 +4,7 @@
 
 enum
 {
-	Svver = 1<<0,
+	Svver = 1<<0
 };
 
 #define safestrlen(s) (s == NULL ? 0 : (uint32_t)strlen(s))
@@ -136,11 +136,11 @@ freetag(C9ctx *c, C9tag tag)
 	if(tag != 0xffff){
 		uint32_t d = tag / C9tagsbits, m = tag % C9tagsbits;
 		if(tag >= C9maxtags){
-			c->error(c, "freetag: invalid tag %ud", (uint32_t)tag);
+			c->error(c, "freetag: invalid tag %lu", (uint32_t)tag);
 			return -1;
 		}
 		if((c->tags[d] & 1<<m) != 0){
-			c->error(c, "freetag: double free for tag %ud", (uint32_t)tag);
+			c->error(c, "freetag: double free for tag %lu", (uint32_t)tag);
 			return -1;
 		}
 		if(c->lowfreetag > tag)
@@ -156,12 +156,12 @@ T(C9ctx *c, uint32_t size, C9ttype type, C9tag *tag, C9error *err)
 	uint8_t *p = NULL;
 
 	if(size > c->msize-4-1-2){
-		c->error(c, "T: invalid size %ud", size);
+		c->error(c, "T: invalid size %lu", size);
 		*err = C9Esize;
 	}else if((*err = newtag(c, type, tag)) == 0){
 		size += 4+1+2;
 		if((p = c->begin(c, size)) == NULL){
-			c->error(c, "T: no buffer for %ud bytes", size);
+			c->error(c, "T: no buffer for %lu bytes", size);
 			freetag(c, *tag);
 			*err = C9Ebuf;
 		}else{
@@ -181,7 +181,7 @@ c9version(C9ctx *c, C9tag *tag, uint32_t msize)
 	C9error err;
 
 	if(msize < C9minmsize){
-		c->error(c, "c9version: msize too small: %ud", msize);
+		c->error(c, "c9version: msize too small: %lu", msize);
 		return C9Einit;
 	}
 	memset(c->tags, 0xff, sizeof(c->tags));
@@ -205,7 +205,7 @@ c9auth(C9ctx *c, C9tag *tag, C9fid afid, const char *uname, const char *aname)
 	C9error err;
 
 	if(ulen > C9maxstr || alen > C9maxstr){
-		c->error(c, "c9auth: string too long: %ud chars", ulen > alen ? ulen : alen);
+		c->error(c, "c9auth: string too long: %lu chars", ulen > alen ? ulen : alen);
 		return C9Estr;
 	}
 	if((b = T(c, 4+2+ulen+2+alen, Tauth, tag, &err)) != NULL){
@@ -246,7 +246,7 @@ c9attach(C9ctx *c, C9tag *tag, C9fid fid, C9fid afid, const char *uname, const c
 	C9error err;
 
 	if(ulen > C9maxstr || alen > C9maxstr){
-		c->error(c, "c9attach: string too long: %ud chars", ulen > alen ? ulen : alen);
+		c->error(c, "c9attach: string too long: %lu chars", ulen > alen ? ulen : alen);
 		return C9Estr;
 	}
 	if((b = T(c, 4+4+2+ulen+2+alen, Tattach, tag, &err)) != NULL){
@@ -270,13 +270,13 @@ c9walk(C9ctx *c, C9tag *tag, C9fid fid, C9fid newfid, const char *path[])
 	for(sz = i = 0; i < (int)sizeof(len)/sizeof(len[0]) && path[i] != NULL; i++){
 		len[i] = safestrlen(path[i]);
 		if(len[i] == 0 || len[i] > C9maxstr){
-			c->error(c, "c9walk: invalid path element: %ud chars", len[i]);
+			c->error(c, "c9walk: invalid path element: %lu chars", len[i]);
 			return C9Epath;
 		}
 		sz += 2 + len[i];
 	}
 	if(path[i] != NULL){
-		c->error(c, "c9walk: invalid elements !(0 <= %ud <= %ud)", i, C9maxpathel);
+		c->error(c, "c9walk: invalid elements !(0 <= %lu <= %lu)", (unsigned long)i, (unsigned long)C9maxpathel);
 		return C9Epath;
 	}
 
@@ -313,7 +313,7 @@ c9create(C9ctx *c, C9tag *tag, C9fid fid, const char *name, uint32_t perm, C9mod
 	C9error err;
 
 	if(nlen == 0 || nlen > C9maxstr){
-		c->error(c, "c9create: invalid name: %ud chars", nlen);
+		c->error(c, "c9create: invalid name: %lu chars", nlen);
 		return C9Epath;
 	}
 	if((b = T(c, 4+2+nlen+4+1, Tcreate, tag, &err)) != NULL){
@@ -411,11 +411,11 @@ c9wstat(C9ctx *c, C9tag *tag, C9fid fid, const C9stat *s)
 	C9error err;
 
 	if(nlen == 0 || nlen > C9maxstr){
-		c->error(c, "c9wstat: invalid name: %ud chars", nlen);
+		c->error(c, "c9wstat: invalid name: %lu chars", nlen);
 		return C9Epath;
 	}
 	if(ulen > C9maxstr || glen > C9maxstr){
-		c->error(c, "c9wstat: string too long: %ud chars", ulen > glen ? ulen : glen);
+		c->error(c, "c9wstat: string too long: %lu chars", ulen > glen ? ulen : glen);
 		return C9Estr;
 	}
 	if((b = T(c, 4+2+2+statsz, Twstat, tag, &err)) != NULL){
@@ -454,7 +454,7 @@ c9proc(C9ctx *c)
 
 	sz = r32(&b);
 	if(sz < 7 || sz > c->msize){
-		c->error(c, "c9proc: invalid packet size !(7 <= %ud <= %ud)", sz, c->msize);
+		c->error(c, "c9proc: invalid packet size !(7 <= %lu <= %lu)", sz, c->msize);
 		return C9Epkt;
 	}
 	sz -= 4;
@@ -469,7 +469,7 @@ c9proc(C9ctx *c)
 	r.tag = r16(&b);
 	if(r.type != Rversion){
 		if(r.tag >= C9maxtags){
-			c->error(c, "c9proc: invalid tag %ud", (uint32_t)r.tag);
+			c->error(c, "c9proc: invalid tag %lu", (uint32_t)r.tag);
 			return C9Epkt;
 		}
 		if(freetag(c, r.tag) != 0)
@@ -498,7 +498,7 @@ c9proc(C9ctx *c)
 		if(sz < 2 || (cnt = r16(&b))*13 > sz-2)
 			goto error;
 		if(cnt > C9maxpathel){
-			c->error(c, "c9proc: Rwalk !(%ud <= %ud)", cnt, C9maxpathel);
+			c->error(c, "c9proc: Rwalk !(%lu <= %lu)", cnt, (unsigned long)C9maxpathel);
 			return C9Epath;
 		}
 		for(i = 0; i < cnt; i++){
@@ -581,7 +581,7 @@ c9proc(C9ctx *c)
 	}
 	return 0;
 error:
-	c->error(c, "c9proc: invalid packet type %ud", r.type);
+	c->error(c, "c9proc: invalid packet type %lu", (unsigned long)r.type);
 	return C9Epkt;
 }
 
@@ -621,7 +621,7 @@ c9parsedir(C9ctx *c, C9stat *stat, uint8_t **t, uint32_t *size)
 	*t += sz;
 	return 0;
 error:
-	c->error(c, "c9parsedir: invalid size: size=%ud sz=%ud", *size, sz);
+	c->error(c, "c9parsedir: invalid size: size=%lu sz=%lu", *size, sz);
 	return C9Epkt;
 }
 
@@ -633,12 +633,12 @@ R(C9ctx *c, uint32_t size, C9rtype type, C9tag tag, C9error *err)
 	uint8_t *p = NULL;
 
 	if(size > c->msize-4-1-2){
-		c->error(c, "R: invalid size %ud", size);
+		c->error(c, "R: invalid size %lu", size);
 		*err = C9Esize;
 	}else{
 		size += 4+1+2;
 		if((p = c->begin(c, size)) == NULL){
-			c->error(c, "R: no buffer for %ud bytes", size);
+			c->error(c, "R: no buffer for %lu bytes", size);
 			*err = C9Ebuf;
 		}else{
 			*err = 0;
@@ -687,7 +687,7 @@ s9error(C9ctx *c, C9tag tag, const char *ename)
 	C9error err;
 
 	if(len > C9maxstr){
-		c->error(c, "s9error: invalid ename: %ud chars", len);
+		c->error(c, "s9error: invalid ename: %lu chars", len);
 		return C9Estr;
 	}
 	if((b = R(c, 2+len, Rerror, tag, &err)) != NULL){
@@ -731,7 +731,7 @@ s9walk(C9ctx *c, C9tag tag, C9qid *qids[])
 
 	for(n = 0; n < C9maxpathel && qids[n] != NULL; n++);
 	if(n > C9maxpathel){
-		c->error(c, "s9walk: invalid elements !(0 <= %ud <= %ud)", n, C9maxpathel);
+		c->error(c, "s9walk: invalid elements !(0 <= %lu <= %lu)", n, (unsigned long)C9maxpathel);
 		return C9Epath;
 	}
 
@@ -827,13 +827,13 @@ s9readdir(C9ctx *c, C9tag tag, C9stat *st[], int *num, uint64_t *offset, uint32_
 		mulen = safestrlen(s->muid);
 
 		if(nlen == 0 || nlen > C9maxstr){
-			c->error(c, "s9readdir: invalid name: %ud chars", nlen);
+			c->error(c, "s9readdir: invalid name: %lu chars", nlen);
 			return C9Epath;
 		}
 		if(ulen > C9maxstr || glen > C9maxstr || mulen > C9maxstr){
 			ulen = ulen > glen ? ulen : glen;
 			ulen = ulen > mulen ? ulen : mulen;
-			c->error(c, "s9readdir: string too long: %ud chars", ulen);
+			c->error(c, "s9readdir: string too long: %lu chars", ulen);
 			return C9Estr;
 		}
 
@@ -904,13 +904,13 @@ s9stat(C9ctx *c, C9tag tag, const C9stat *s)
 	C9error err;
 
 	if(nlen == 0 || nlen > C9maxstr){
-		c->error(c, "s9stat: invalid name: %ud chars", nlen);
+		c->error(c, "s9stat: invalid name: %lu chars", nlen);
 		return C9Epath;
 	}
 	if(ulen > C9maxstr || glen > C9maxstr || mulen > C9maxstr){
 		ulen = ulen > glen ? ulen : glen;
 		ulen = ulen > mulen ? ulen : mulen;
-		c->error(c, "s9stat: string too long: %ud chars", ulen);
+		c->error(c, "s9stat: string too long: %lu chars", ulen);
 		return C9Estr;
 	}
 
@@ -963,7 +963,7 @@ s9proc(C9ctx *c)
 
 	sz = r32(&b);
 	if(sz < 7 || sz > c->msize){
-		c->error(c, "s9proc: invalid packet size !(7 <= %ud <= %ud)", sz, c->msize);
+		c->error(c, "s9proc: invalid packet size !(7 <= %lu <= %lu)", sz, c->msize);
 		return C9Epkt;
 	}
 	sz -= 4;
@@ -979,7 +979,7 @@ s9proc(C9ctx *c)
 	sz -= 3;
 
 	if((c->svflags & Svver) == 0 && t.type != Tversion){
-		c->error(c, "s9proc: expected Tversion, got %ud", t.type);
+		c->error(c, "s9proc: expected Tversion, got %lu", (unsigned long)t.type);
 		return C9Epkt;
 	}
 
@@ -1023,7 +1023,7 @@ s9proc(C9ctx *c)
 		t.fid = r32(&b);
 		t.walk.newfid = r32(&b);
 		if((n = r16(&b)) > 16){
-			c->error(c, "s9proc: Twalk !(%ud <= 16)", n);
+			c->error(c, "s9proc: Twalk !(%lu <= 16)", n);
 			return C9Epath;
 		}
 		sz -= 4+4+2;
@@ -1032,7 +1032,7 @@ s9proc(C9ctx *c)
 				if(sz < 2 || (cnt = r16(&b)) > sz-2)
 					goto error;
 				if(cnt < 1){
-					c->error(c, "s9proc: Twalk invalid element [%ud]", i);
+					c->error(c, "s9proc: Twalk invalid element [%lu]", i);
 					return C9Epath;
 				}
 				b[-2] = 0;
@@ -1157,7 +1157,7 @@ s9proc(C9ctx *c)
 	}
 	return 0;
 error:
-	c->error(c, "s9proc: invalid packet (type=%ud)", t.type);
+	c->error(c, "s9proc: invalid packet (type=%lu)", (unsigned long)t.type);
 	return C9Epkt;
 }
 
