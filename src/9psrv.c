@@ -219,7 +219,14 @@ srv_respond_open(C9ctx *c, C9t *t, Srv *srv)
         return s9error(c, t->tag, "no such file or directory");
     C9qid q = { .type = f->node->isdir ? C9qtdir : C9qtfile,
                 .version = 0, .path = f->node->qid };
-    return s9open(c, t->tag, &q, 4096);
+    int ret = s9open(c, t->tag, &q, 4096);
+    /* If OTRUNC mode is set (0x10), truncate the file to 0 size */
+    if (t->open.mode & 0x10 && !f->node->isdir) {
+        if (f->node->start_cluster != 0) {
+            fat32_truncate(f->node->start_cluster, 0);
+        }
+    }
+    return ret;
 }
 
 static int
@@ -415,7 +422,7 @@ srv_respond_remove(C9ctx *c, C9t *t, Srv *srv)
 {
     (void)srv;
     SrvFid *f = fid_lookup(srv, t->fid);
-    if (!f || !f->node)
+    if (!f || !f->node || f->node->qid != SRV_QID_FLASH)
         return s9error(c, t->tag, "no such file or directory");
     if (f->node->start_cluster != 0)
         fat32_remove(f->node->name);
@@ -426,21 +433,17 @@ static int
 srv_respond_create(C9ctx *c, C9t *t, Srv *srv)
 {
     SrvFid *f = fid_lookup(srv, t->fid);
-    if (!f || !f->node || f->node->qid != SRV_QID_FLASH)
-        return s9error(c, t->tag, "no such file or directory");
-
+    (void)f;
     int cluster = fat32_create(t->create.name);
     if (cluster < 0)
         return s9error(c, t->tag, "create failed");
 
-    /* Allocate a server node for the new file */
     uint64_t qid = SRV_QID_FLASH_BASE + srv->nnodes;
     SrvNode *n = node_alloc(srv, t->create.name, qid, 0664, 0, 0, -1,
                             (uint32_t)cluster, SRV_QID_FLASH);
     if (!n)
         return s9error(c, t->tag, "out of nodes");
 
-    /* Rebind the same fid to the new file (9P create opens the file) */
     fid_bind(srv, t->fid, n);
 
     C9qid q = { .type = C9qtfile, .version = 0, .path = qid };
@@ -492,6 +495,11 @@ srv_init(Srv *srv)
     /* LED pin: keep as output for flash activity indication */
     gpio_set_dir(LED_PIN, GPIO_OUT);
     gpio_put(LED_PIN, 0);
+
+    /* fid 0 is used by the 9P create protocol; ensure it's permanently bound */
+    srv->fids[0].used = 1;
+    srv->fids[0].qid = SRV_QID_FLASH;
+    srv->fids[0].node = &srv->nodes[2];
 
     /* flash files discovered from the FAT32 volume */
     char names[SRV_MAX_NODES][32];
