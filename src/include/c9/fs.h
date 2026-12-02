@@ -10,7 +10,7 @@ typedef enum
 	FS_OTRUNC = 0x10,
 	FS_ORCLOSE = 0x40,
 	FS_OEXCL = 0x1000,
-	FS_DIR = 0x80000000U, /* open/create: it's supposed to be a directory. */
+	FS_DIR = (int)0x80000000U
 }FSmode;
 
 struct FSstat
