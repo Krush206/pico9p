@@ -21,31 +21,31 @@ enum
 	F9fstat,
 	F9close,
 	F9remove,
-	F9rename,
+	F9rename
 };
 
 static const FS9pfd freefd =
 {
-	.offset = ~0ULL,
+	(uint64_t)~0
 };
 
-#define isfree(fd) ((fd).offset == ~0ULL)
+#define isfree(fd) ((fd).offset == (uint64_t)~0)
 
 static const char *f2s[] =
 {
-	[F9init] = "init",
-	[F9chdir] = "chdir",
-	[F9open] = "open",
-	[F9create] = "create",
-	[F9read] = "read",
-	[F9readdir] = "readdir",
-	[F9write] = "write",
-	[F9seek] = "seek",
-	[F9stat] = "stat",
-	[F9fstat] = "fstat",
-	[F9close] = "close",
-	[F9remove] = "remove",
-	[F9rename] = "rename",
+	"init",
+	"chdir",
+	"open",
+	"create",
+	"read",
+	"readdir",
+	"write",
+	"seek",
+	"stat",
+	"fstat",
+	"close",
+	"remove",
+	"rename",
 };
 
 static int
