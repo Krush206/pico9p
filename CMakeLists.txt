@@ -45,7 +45,7 @@ target_include_directories(c9 PUBLIC
 )
 
 target_compile_options(c9 PRIVATE
-    -Wall -Wextra -Wno-unused-parameter
+    -Wall -ansi -pedantic
 )
 
 # ---------------------------------------------------------------------------
