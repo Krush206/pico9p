@@ -1,6 +1,6 @@
 enum
 {
-	FS9proot = 3, /* '/' file descriptor. */
+	FS9proot = 3 /* '/' file descriptor. */
 };
 
 typedef struct FS9p FS9p;
