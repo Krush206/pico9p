@@ -812,3 +812,14 @@ fat32_truncate(uint32_t start_cluster, uint32_t new_size)
     fat32_flush_fat();
     return 0;
 }
+
+uint32_t
+fat32_count_free_clusters(void)
+{
+    uint32_t free = 0;
+    for (uint32_t c = FAT32_FIRST_CLUSTER; c <= FAT32_MAX_CLUSTERS; c++) {
+        if (fat[c] == FAT32_CLUSTER_FREE)
+            free++;
+    }
+    return free;
+}
