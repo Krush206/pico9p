@@ -84,7 +84,9 @@ tud_cdc_rx_cb(uint8_t itf)
  *--------------------------------------------------------------------*/
 
 /* Blocking read: fill exactly `size` bytes from the CDC receive FIFO,
- * pumping tud_task() so the USB stack keeps moving while we wait.        */
+ * pumping tud_task() so the USB stack keeps moving while we wait.
+ * If the host disconnects (e.g. during a flash erase that starves the
+ * USB stack), abort immediately instead of blocking forever.            */
 static uint8_t *
 cdc_read(C9ctx *ctx, uint32_t size, int *err)
 {
@@ -93,6 +95,10 @@ cdc_read(C9ctx *ctx, uint32_t size, int *err)
     *err = 0;
     while (n < size) {
         tud_task();
+        if (!tud_connected() || !tud_cdc_connected()) {
+            *err = -1;
+            return NULL;
+        }
         uint32_t avail = tud_cdc_available();
         if (avail == 0)
             continue;
@@ -124,7 +130,9 @@ cdc_begin(C9ctx *ctx, uint32_t size)
     return b;
 }
 
-/* Flush the TX buffer to the CDC endpoint, blocking until accepted.        */
+/* Flush the TX buffer to the CDC endpoint, blocking until accepted.
+ * Abort if the host disconnects or if we stall too long (e.g. the host
+ * stopped reading during a flash erase that starved the USB stack).      */
 static int
 cdc_end(C9ctx *ctx)
 {
@@ -132,11 +140,18 @@ cdc_end(C9ctx *ctx)
     if (s->txoff == 0)
         return 0;
     uint32_t n = 0;
+    uint32_t stalls = 0;
     while (n < s->txoff) {
         tud_task();
+        if (!tud_connected() || !tud_cdc_connected())
+            return -1;
         uint32_t wr = tud_cdc_write(s->tx + n, s->txoff - n);
-        if (wr == 0)
+        if (wr == 0) {
+            if (++stalls > 10000)
+                return -1;
             continue;       /* TX FIFO full: keep pumping USB */
+        }
+        stalls = 0;
         n += wr;
     }
     tud_cdc_write_flush();
@@ -188,10 +203,31 @@ main(void)
     /* Serve 9P forever. tud_task() pumps the TinyUSB stack so CDC transfers
      * progress even between s9proc() calls. s9proc() blocks inside cdc_read()
      * until a complete T-message arrives, then dispatches and writes the
-     * response.                                */
+     * response. If the USB connection drops (e.g. during a long flash erase
+     * that starves the USB stack), cdc_read() aborts and s9proc() returns an
+     * error; we immediately re-initialize TinyUSB so the device re-enumerates
+     * and the host can reconnect.                                */
     for (;;) {
         tud_task();
-        s9proc(&c);
+        if (!tud_connected()) {
+            /* USB was disconnected: re-init the device stack so it
+             * re-enumerates on the bus. */
+            tud_task();
+            static tusb_rhport_init_t dev_init = { .role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_AUTO };
+            tusb_init(0, &dev_init);
+            irq_set_enabled(USBCTRL_IRQ, true);
+            continue;
+        }
+        if (s9proc(&c) != 0) {
+            /* s9proc returned an error, most likely because the host
+             * disconnected during a flash operation. Re-enumerate USB
+             * right away instead of spinning on s9proc(). */
+            tud_task();
+            static tusb_rhport_init_t dev_init = { .role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_AUTO };
+            tusb_init(0, &dev_init);
+            irq_set_enabled(USBCTRL_IRQ, true);
+            continue;
+        }
     }
 
     return 0;
