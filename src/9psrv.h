@@ -14,7 +14,9 @@ struct C9t;
  *   /dev/             directory
  *   /dev/gpio0 .. gpio29   read=>"0"/"1", write "0"/"1" sets the pin
  *   /flash/           directory
+ *   /flash/data/      directory holding FAT32 file data files
  *   /flash/<name>     file stored in the reserved flash region
+ *   /flash/data/<name> file stored in the reserved flash region
  * --------------------------------------------------------------- */
 
 #define SRV_QID_ROOT     0
@@ -59,6 +61,7 @@ typedef struct
 {
     SrvNode nodes[SRV_MAX_NODES];
     int     nnodes;
+    int     base_nnodes; /* node count before flash-file enumeration (for re-enumeration after format) */
     SrvFid  fids[SRV_MAX_FIDS];
     uint32_t msize;
 } Srv;
