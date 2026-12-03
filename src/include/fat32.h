@@ -102,6 +102,10 @@ uint32_t fat32_filesize(uint32_t start_cluster);
  * spaces, inserts '.' before extension if present). Returns length. */
 int fat32_name_cstr(const char name[11], char *out, int outsz);
 
+/* Canonicalize a filename: convert to 8.3 uppercase then back to a C string.
+ * Returns length written (excluding null), or -1 on error. */
+int fat32_name_canonical(const char *fname, char *out, int outsz);
+
 /* Truncate a file to a specified size. */
 int fat32_truncate(uint32_t start_cluster, uint32_t new_size);
 
