@@ -10,14 +10,14 @@ tree over USB CDC (no UART available on this target).
 src/
   main.c          # entry point: LED, srv_init, TinyUSB init, c9 context, s9proc loop
   9psrv.c         # 9P server logic (node pool, fid table, GPIO, flash store, dispatch)
-  9psrv.h         # Srv/SrvNode/SrvFid structs, QID constants, srv_init/srv_t declarations
   usb.c           # TinyUSB CDC-only device descriptors
   fat32.c         # FAT32 filesystem over the reserved flash region
-  fat32.h         # FAT32 public API (create/read/write/remove/list/format)
   include/
     c9/proto.h    # 9P (de)serialization, ctx/server response helpers
     c9/fs.h       # POSIX-like blocking file API
     c9/fs9p.h     # 9P client file API
+    fat32.h       # FAT32 public API (create/read/write/remove/list/format)
+    9psrv.h       # Srv/SrvNode/SrvFid structs, QID constants, srv_init/srv_t declarations
     tusb_config.h # TinyUSB configuration (CDC-only, RP2040)
   lib/
     c9/
