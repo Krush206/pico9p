@@ -18,6 +18,7 @@
 #include "hardware/gpio.h"
 #include "hardware/flash.h"
 #include "hardware/timer.h"
+#include "tusb.h"
 
 #include "c9/proto.h"
 #include "fat32.h"
@@ -290,16 +291,42 @@ srv_respond_read(C9ctx *c, C9t *t, Srv *srv)
                 num++;
             }
         } else if (n->qid == SRV_QID_FLASH) {
-            char names[SRV_MAX_NODES][32];
-            int nn = 0;
-            fat32_list(names, &nn);
-            for (int i = 0; i < nn && num < SRV_MAX_NODES; i++) {
+            for (int i = 0; i < srv->nnodes && num < SRV_MAX_NODES; i++) {
+                SrvNode *child = &srv->nodes[i];
+                if (child->parent != SRV_QID_FLASH)
+                    continue;
+                /* Skip FAT-stored files that have been removed (start_cluster == 0),
+                 * but keep virtual files like ctl that don't live in FAT. */
+                if (child->start_cluster == 0 && child->qid >= SRV_QID_FLASH_BASE)
+                    continue;
                 memset(&stbuf[num], 0, sizeof(stbuf[num]));
-                stbuf[num].name = names[i];
-                stbuf[num].qid.path = SRV_QID_FLASH_BASE + i;
+                stbuf[num].name = child->name;
+                stbuf[num].qid.path = child->qid;
+                stbuf[num].qid.version = 0;
+                stbuf[num].qid.type = child->isdir ? C9qtdir : C9qtfile;
+                stbuf[num].size = child->isdir ? 0 : child->length;
+                stbuf[num].mode = 0664;
+                stbuf[num].atime = 0;
+                stbuf[num].mtime = 0;
+                stbuf[num].uid = (char *)"glenda";
+                stbuf[num].gid = (char *)"glenda";
+                stbuf[num].muid = (char *)"glenda";
+                st[num] = &stbuf[num];
+                num++;
+            }
+        } else if (n->qid == SRV_QID_DATA) {
+            for (int i = 0; i < srv->nnodes && num < SRV_MAX_NODES; i++) {
+                SrvNode *child = &srv->nodes[i];
+                if (child->parent != SRV_QID_DATA || child->isdir)
+                    continue;
+                if (child->start_cluster == 0)
+                    continue; /* removed file */
+                memset(&stbuf[num], 0, sizeof(stbuf[num]));
+                stbuf[num].name = child->name;
+                stbuf[num].qid.path = child->qid;
                 stbuf[num].qid.version = 0;
                 stbuf[num].qid.type = C9qtfile;
-                stbuf[num].size = 0;
+                stbuf[num].size = child->length;
                 stbuf[num].mode = 0664;
                 stbuf[num].atime = 0;
                 stbuf[num].mtime = 0;
@@ -398,6 +425,26 @@ srv_respond_write(C9ctx *c, C9t *t, Srv *srv)
         if (t->write.size > 0) {
             if (strncmp((const char *)t->write.data, "format", 6) == 0) {
                 fat32_format();
+                /* flash_range_erase()/program() disable interrupts for
+                 * ~100ms, which can starve the USB stack and cause the
+                 * host to disconnect. If that happened, report an error
+                 * so s9proc() propagates it and the main loop re-enumerates
+                 * TinyUSB. */
+                if (!tud_connected())
+                    return s9error(c, t->tag, "usb disconnected");
+                /* Re-enumerate the flash file tree after format so the
+                 * srv node tree matches the (now empty) FAT volume. */
+                srv->nnodes = srv->base_nnodes;
+                char names[SRV_MAX_NODES][32];
+                int nn = 0;
+                fat32_list(names, &nn);
+                for (int i = 0; i < nn; i++) {
+                    uint32_t cluster = 0, size = 0;
+                    if (fat32_lookup(names[i], &cluster, &size) < 0)
+                        continue;
+                    node_alloc(srv, names[i], SRV_QID_FLASH_BASE + i,
+                               0664, 0, 0, -1, cluster, SRV_QID_DATA);
+                }
             } else if (strncmp((const char *)t->write.data, "usage", 5) == 0) {
                 /* usage is reported via read; nothing to do here */
             }
@@ -447,10 +494,12 @@ srv_respond_remove(C9ctx *c, C9t *t, Srv *srv)
 {
     (void)srv;
     SrvFid *f = fid_lookup(srv, t->fid);
-    if (!f || !f->node || f->node->qid != SRV_QID_FLASH)
+    if (!f || !f->node || f->node->parent != SRV_QID_DATA)
         return s9error(c, t->tag, "no such file or directory");
-    if (f->node->start_cluster != 0)
+    if (f->node->start_cluster != 0) {
         fat32_remove(f->node->name);
+        f->node->start_cluster = 0; /* mark as removed in srv tree */
+    }
     return s9remove(c, t->tag);
 }
 
@@ -458,14 +507,28 @@ static int
 srv_respond_create(C9ctx *c, C9t *t, Srv *srv)
 {
     SrvFid *f = fid_lookup(srv, t->fid);
-    (void)f;
+    if (!f || !f->node)
+        return s9error(c, t->tag, "no such file or directory");
+    /* Only allow creation under /flash/data/ */
+    if (f->node->qid != SRV_QID_DATA)
+        return s9error(c, t->tag, "no such file or directory");
+
     int cluster = fat32_create(t->create.name);
     if (cluster < 0)
         return s9error(c, t->tag, "create failed");
 
-    uint64_t qid = SRV_QID_FLASH_BASE + srv->nnodes;
-    SrvNode *n = node_alloc(srv, t->create.name, qid, 0664, 0, 0, -1,
-                            (uint32_t)cluster, SRV_QID_FLASH);
+    /* Canonicalize the name to uppercase 8.3 so the srv node name matches
+     * what FAT stores. Without this, created files show in original case
+     * until reboot, when srv_init() re-enumerates from FAT (uppercase). */
+    char cname[SRV_FLASH_NAME_MAX];
+    if (fat32_name_canonical(t->create.name, cname, sizeof(cname)) < 0)
+        return s9error(c, t->tag, "create failed");
+
+    /* Assign qid relative to base_nnodes so it stays consistent with
+     * directory listing (which uses actual node qids). */
+    uint64_t qid = SRV_QID_FLASH_BASE + (uint64_t)(srv->nnodes - srv->base_nnodes);
+    SrvNode *n = node_alloc(srv, cname, qid, 0664, 0, 0, -1,
+                            (uint32_t)cluster, SRV_QID_DATA);
     if (!n)
         return s9error(c, t->tag, "out of nodes");
 
@@ -526,6 +589,10 @@ srv_init(Srv *srv)
     /* /flash/ctl file */
     node_alloc(srv, "ctl", SRV_QID_CTL, 0664, 0, 0, -1, 0, SRV_QID_FLASH);
 
+    /* Save base node count (everything above) so we can re-enumerate
+     * flash files after a format without losing the base tree. */
+    srv->base_nnodes = srv->nnodes;
+
     /* fid 0 is used by the 9P create protocol; ensure it's permanently bound */
     srv->fids[0].used = 1;
     srv->fids[0].qid = SRV_QID_FLASH;
@@ -540,7 +607,7 @@ srv_init(Srv *srv)
         if (fat32_lookup(names[i], &cluster, &size) < 0)
             continue;
         node_alloc(srv, names[i], SRV_QID_FLASH_BASE + i,
-                   0664, 0, 0, -1, cluster, SRV_QID_FLASH);
+                   0664, 0, 0, -1, cluster, SRV_QID_DATA);
     }
 }
 
