@@ -18,6 +18,8 @@
 #include "hardware/gpio.h"
 #include "hardware/timer.h"
 #include "hardware/flash.h"
+#include "tusb.h"
+
 #include "fat32.h"
 
 #define FAT32_LED_PIN 25u
@@ -90,6 +92,29 @@ static void fat32_read_cluster(uint32_t cluster, uint8_t *buf)
     memcpy(buf, (const void *)(uintptr_t)addr, FAT32_CLUSTER_SIZE);
 }
 
+/* Pump tud_task() before and after flash erase/program.
+ * flash_range_erase()/program() disable interrupts for ~100ms/~1ms,
+ * starving the TinyUSB ISR. We pump tud_task() aggressively before the
+ * erase (to flush pending USB transfers before interrupts go off) and
+ * after the program (to catch up on USB events missed while interrupts
+ * were disabled). */
+static void fat32_flash_sync(void)
+{
+    tud_task();
+    tud_task();
+    tud_task();
+}
+
+/* After one or more flash erase/program cycles, the USB stack has been
+ * starved of interrupts for a cumulative ~100ms+. Pump tud_task()
+ * repeatedly to let it process pending USB events and recover before
+ * returning to the caller. */
+static void fat32_usb_recover(void)
+{
+    for (int i = 0; i < 200; i++)
+        tud_task();
+}
+
 /* Write a 512-byte logical sector to flash. Uses read-modify-write on the
  * containing 4 KiB flash sector since erase is sector-granular. */
 static void fat32_write_lsector(int lsector, const uint8_t *buf)
@@ -103,8 +128,11 @@ static void fat32_write_lsector(int lsector, const uint8_t *buf)
     memcpy(secbuf, (const void *)(uintptr_t)(XIP_BASE + addr), FLASH_SECTOR_SIZE);
     memcpy(secbuf + off_in_sector, buf, FAT32_SECTOR_SIZE);
 
+    fat32_flash_sync();
     flash_range_erase(addr, FLASH_SECTOR_SIZE);
+    fat32_flash_sync();
     flash_range_program(addr, secbuf, FLASH_SECTOR_SIZE);
+    fat32_flash_sync();
 }
 
 /* Write a full 4 KiB cluster directly (no read-modify-write needed). */
@@ -112,8 +140,11 @@ static void fat32_write_cluster(uint32_t cluster, const uint8_t *buf)
 {
     int sector = fat32_cluster_to_flash_sector(cluster);
     uint32_t addr = PICO_9P_FLASH_OFFSET + (uint32_t)sector * FLASH_SECTOR_SIZE;
+    fat32_flash_sync();
     flash_range_erase(addr, FLASH_SECTOR_SIZE);
+    fat32_flash_sync();
     flash_range_program(addr, buf, FLASH_SECTOR_SIZE);
+    fat32_flash_sync();
 }
 
 /* ------------------------------------------------------------------ */
@@ -150,8 +181,15 @@ static int fat32_flush_fat(void)
     memcpy(meta + 2 * FAT32_SECTOR_SIZE, fat, sizeof(fat));
 
     uint32_t addr = PICO_9P_FLASH_OFFSET + FAT32_META_FLASH_SECTOR * FLASH_SECTOR_SIZE;
+    fat32_flash_sync();
     flash_range_erase(addr, FLASH_SECTOR_SIZE);
+    fat32_flash_sync();
     flash_range_program(addr, meta, FLASH_SECTOR_SIZE);
+    fat32_flash_sync();
+
+    /* Let the USB stack recover from the interrupt starvation during
+     * the flash erase/program cycle. */
+    fat32_usb_recover();
 
     fat_dirty = 0;
     return 0;
@@ -317,6 +355,17 @@ fat32_name_cstr(const char name[11], char *out, int outsz)
     return j;
 }
 
+/* Canonicalize a filename: convert to uppercase 8.3 then back to a C string,
+ * so the srv node name matches what FAT stores. Returns length written
+ * (excluding null), or -1 on error. */
+int fat32_name_canonical(const char *fname, char *out, int outsz)
+{
+    char name83[11];
+    if (fat32_name_to_83(fname, name83) < 0)
+        return -1;
+    return fat32_name_cstr(name83, out, outsz);
+}
+
 /* Find a directory entry by 8.3 name in root directory cluster.
  * Returns entry index or -1. */
 static int fat32_find_entry(const char name83[11],
@@ -389,8 +438,11 @@ fat32_format(void)
 
     /* Write metadata sector to flash */
     uint32_t addr = PICO_9P_FLASH_OFFSET + FAT32_META_FLASH_SECTOR * FLASH_SECTOR_SIZE;
+    fat32_flash_sync();
     flash_range_erase(addr, FLASH_SECTOR_SIZE);
+    fat32_flash_sync();
     flash_range_program(addr, meta, FLASH_SECTOR_SIZE);
+    fat32_flash_sync();
 
     /* Build root directory cluster (cluster 2) */
     static uint8_t rootdir[FAT32_CLUSTER_SIZE];
@@ -424,7 +476,13 @@ fat32_format(void)
     ent->file_size = 0;
 
     /* Erase + program cluster 2 (flash sector 1) */
+    fat32_flash_sync();
     fat32_write_cluster(FAT32_FIRST_CLUSTER, rootdir);
+    fat32_flash_sync();
+
+    /* Let the USB stack recover from the cumulative interrupt starvation
+     * during the two flash erase/program cycles. */
+    fat32_usb_recover();
 
     fat_dirty = 0; /* FAT already written above */
     printf("fat32_format: done\n");
